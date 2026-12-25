@@ -140,7 +140,7 @@ impl LocaleDefaults {
         is_japanese: false,
         is_cjk: true,
         docx_latin: "Calibri",
-        docx_east_asia: "DengXian",
+        docx_east_asia: "SimSun",
         docx_cs: "Calibri",
         docx_size_half_pt: 21,
         docx_size_cs_half_pt: 22,
@@ -541,7 +541,7 @@ fn blank_docx_parts_for(
         ("word/_rels/document.xml.rels", document_rels),
         ("word/styles.xml", styles),
         ("word/settings.xml", settings),
-        ("word/theme/theme1.xml", crate::new_file::theme_365_for_locale(d)),
+        ("word/theme/theme1.xml", crate::new_file::theme_365_for_docx_locale(d)),
     ]
 }
 
@@ -851,19 +851,19 @@ mod tests {
         assert!(p_theme.contains(r#"<a:latin typeface="Aptos Display""#) && p_theme.contains("游ゴシック")); // i18n-ok
     }
 
-    fn verify_cjk_locale(code: &str, bcp47: &str, ea_font: &str, docx_sz_half: u16) {
+    fn verify_cjk_locale(code: &str, bcp47: &str, docx_ea_font: &str, ea_font: &str, docx_sz_half: u16) {
         // DOCX
         let docx = blank_file_for_locale(Kind::Document, code).unwrap();
         let d_styles = read_part(&docx, "word/styles.xml");
         assert!(d_styles.contains(r#"w:ascii="Calibri""#), "{code}: docx latin Calibri");
-        assert!(d_styles.contains(&format!(r#"w:eastAsia="{ea_font}""#)), "{code}: docx EA {ea_font}");
+        assert!(d_styles.contains(&format!(r#"w:eastAsia="{docx_ea_font}""#)), "{code}: docx EA {docx_ea_font}");
         assert!(d_styles.contains(&format!(r#"<w:sz w:val="{docx_sz_half}"/>"#)), "{code}: docx sz={docx_sz_half}");
         assert!(d_styles.contains(&format!(r#"w:eastAsia="{bcp47}""#)), "{code}: docx lang {bcp47}");
         let opened = crate::open(docx).unwrap();
         let saved = opened.source.save(&opened.presentation, crate::SaveOptions::default()).unwrap();
         let flow = crate::read(&saved).unwrap().flow.clone().unwrap();
         assert_eq!(flow.styles.defaults_run.font.as_deref(), Some("Calibri"));
-        assert_eq!(flow.styles.defaults_run.east_asian_font.as_deref(), Some(ea_font));
+        assert_eq!(flow.styles.defaults_run.east_asian_font.as_deref(), Some(docx_ea_font));
 
         // XLSX
         let xlsx = blank_file_for_locale(Kind::Workbook, code).unwrap();
@@ -889,22 +889,22 @@ mod tests {
         assert_eq!(reread.theme_fonts.as_ref().and_then(|t| t.minor.east_asian.as_deref()), Some(ea_font));
     }
 
-    /// #434 T06 (R4): `zh-Hans` × 3 formats (`DengXian`, 10.5 pt DOCX / 11 pt XLSX, `zh-CN`).
+    /// #434 T06 (R4): `zh-Hans` × 3 formats (`SimSun` DOCX / `DengXian` XLSX+PPTX, 10.5 pt DOCX / 11 pt XLSX, `zh-CN`).
     #[test]
     fn issue434_t06_zh_hans_three_formats_defaults() {
-        verify_cjk_locale("zh-Hans", "zh-CN", "DengXian", 21);
+        verify_cjk_locale("zh-Hans", "zh-CN", "SimSun", "DengXian", 21);
     }
 
     /// #434 T07 (R4): `zh-Hant` × 3 formats (`Microsoft JhengHei`, 12 pt DOCX / 11 pt XLSX, `zh-TW`).
     #[test]
     fn issue434_t07_zh_hant_three_formats_defaults() {
-        verify_cjk_locale("zh-Hant", "zh-TW", "Microsoft JhengHei", 24);
+        verify_cjk_locale("zh-Hant", "zh-TW", "Microsoft JhengHei", "Microsoft JhengHei", 24);
     }
 
     /// #434 T08 (R4): `ko` × 3 formats (`Malgun Gothic`, 10 pt DOCX / 11 pt XLSX, `ko-KR`).
     #[test]
     fn issue434_t08_ko_three_formats_defaults() {
-        verify_cjk_locale("ko", "ko-KR", "Malgun Gothic", 20);
+        verify_cjk_locale("ko", "ko-KR", "Malgun Gothic", "Malgun Gothic", 20);
     }
 
     /// #434 T09 (R1, R10): future `pl`, unknown codes (`sv`, `""`), and casing/separator variants (`EN-us`, `zh_Hant`).

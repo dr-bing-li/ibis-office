@@ -325,7 +325,7 @@ fn t19_roundtrip_undo_redo() {
     for (lang, expected_docx_ea, expected_xlsx_font, expect_rtl, tag) in [
         (Language::Vietnamese, "Yu Mincho", "Calibri", false, "vi"),
         (Language::Arabic, "Yu Mincho", "Calibri", true, "ar"),
-        (Language::SimplifiedChinese, "DengXian", "DengXian", false, "zh-hans"),
+        (Language::SimplifiedChinese, "SimSun", "DengXian", false, "zh-hans"),
     ] {
         let _guard = LangGuard::set(lang);
 
@@ -543,7 +543,7 @@ fn t24_all_entrypoints_and_tabs() {
         (Language::Japanese, YU_MINCHO, YU_MINCHO, false),
         (Language::Vietnamese, "Calibri", "Yu Mincho", false),
         (Language::Arabic, "Calibri", "Yu Mincho", true),
-        (Language::SimplifiedChinese, "Calibri", "DengXian", false),
+        (Language::SimplifiedChinese, "Calibri", "SimSun", false),
         (Language::Korean, "Calibri", "Malgun Gothic", false),
     ];
     for (idx, (lang, want_latin, want_ea, want_bidi)) in seq.into_iter().enumerate() {

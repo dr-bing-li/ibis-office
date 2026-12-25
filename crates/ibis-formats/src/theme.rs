@@ -35,6 +35,8 @@ pub(crate) struct Theme {
     minor_script_fonts: HashMap<String, String>,
     /// Resolved ISO 15924 script tag for `settings.xml` `<w:themeFontLang w:bidi="..."/>` (e.g. `"Arab"`, `"Hebr"`).
     bidi_script: Option<String>,
+    /// Resolved DrawingML script tag for the document's East Asian language (`w:themeFontLang/@w:eastAsia`, else the default run's `w:lang/@w:eastAsia`: `"Hans"`, `"Hant"`, `"Jpan"`, `"Hang"`), choosing the `<a:font script="..."/>` entry when `<a:ea typeface=""/>` is empty.
+    east_asian_script: Option<String>,
     pub(crate) fmt_scheme_name: Option<String>,
 }
 
@@ -175,15 +177,14 @@ impl Theme {
 
     /// The theme's fonts, for the model.
     pub(crate) fn fonts(&self) -> ibis_doc_model::ThemeFonts {
-        let set = |latin: &Option<String>, east_asian: &Option<String>, japanese: &Option<String>, complex: &Option<String>| ibis_doc_model::FontSet {
-            latin: latin.clone(),
-            east_asian: east_asian.clone().or_else(|| japanese.clone()),
-            complex: complex.clone(),
+        let set = |major: bool| {
+            if major {
+                ibis_doc_model::FontSet { latin: self.major_latin.clone(), east_asian: self.east_asian_font(true), complex: self.major_complex.clone() }
+            } else {
+                ibis_doc_model::FontSet { latin: self.minor_latin.clone(), east_asian: self.east_asian_font(false), complex: self.minor_complex.clone() }
+            }
         };
-        ibis_doc_model::ThemeFonts {
-            major: set(&self.major_latin, &self.major_east_asian, &self.major_japanese, &self.major_complex),
-            minor: set(&self.minor_latin, &self.minor_east_asian, &self.minor_japanese, &self.minor_complex),
-        }
+        ibis_doc_model::ThemeFonts { major: set(true), minor: set(false) }
     }
 
     /// A scheme colour by its own name (`dk1`, `accent1`, …).
@@ -217,12 +218,50 @@ impl Theme {
         ea.as_deref().filter(|f| !f.is_empty()).is_none().then(|| jpan.clone()).flatten()
     }
 
-    /// A Word document's theme East Asian font (`+mj-ea`, `+mn-ea`): the
-    /// `ea` font, else the Japanese script's font, else the Latin one (a
-    /// document written in Japanese, as the reader assumes).
-    pub(crate) fn east_asian_typeface(&self, major: bool) -> Option<String> {
+    /// The `<a:font script="..."/>` font of the major or minor scheme, when non-empty.
+    fn script_font(&self, major: bool, script: &str) -> Option<String> {
+        let scripts = if major { &self.major_script_fonts } else { &self.minor_script_fonts };
+        scripts.get(script).filter(|f| !f.is_empty()).cloned()
+    }
+
+    /// The theme's East Asian font before the Latin fallback: the explicit
+    /// `<a:ea typeface="..."/>`, else the script font of the document's East
+    /// Asian language (`Hans`/`Hant`/`Jpan`/`Hang`), else the Japanese font.
+    /// A Chinese document whose theme leaves both `ea` and its script entry
+    /// empty falls back to SimSun (`Hans`) or PMingLiU (`Hant`), as Word does
+    /// on a Chinese system rather than drawing Chinese in a Japanese font.
+    fn east_asian_font(&self, major: bool) -> Option<String> {
         let (ea, jpan) = if major { (&self.major_east_asian, &self.major_japanese) } else { (&self.minor_east_asian, &self.minor_japanese) };
-        ea.clone().or_else(|| jpan.clone()).or_else(|| self.typeface(if major { "+mj-lt" } else { "+mn-lt" }))
+        if let Some(face) = ea.as_deref().filter(|f| !f.is_empty()) {
+            return Some(face.to_string());
+        }
+        if let Some(script) = self.east_asian_script.as_deref() {
+            if let Some(face) = self.script_font(major, script) {
+                return Some(face);
+            }
+            match script {
+                "Hans" => return Some("SimSun".to_string()),
+                "Hant" => return Some("PMingLiU".to_string()),
+                "Hang" => return Some("Malgun Gothic".to_string()),
+                _ => {}
+            }
+        }
+        jpan.clone().filter(|f| !f.is_empty())
+    }
+
+    /// A Word document's theme East Asian font (`+mj-ea`, `+mn-ea`): the
+    /// `ea` font, else the script font of the document's East Asian language,
+    /// else the Japanese script's font, else the Latin one.
+    pub(crate) fn east_asian_typeface(&self, major: bool) -> Option<String> {
+        self.east_asian_font(major).or_else(|| self.typeface(if major { "+mj-lt" } else { "+mn-lt" }))
+    }
+
+    /// Record the document's East Asian language (`settings.xml`
+    /// `<w:themeFontLang w:eastAsia="..."/>`, else the default run's
+    /// `w:lang/@w:eastAsia`) so an empty `<a:ea typeface=""/>` resolves through
+    /// the theme's `<a:font script="Hans|Hant|Jpan|Hang" typeface="..."/>` entry.
+    pub(crate) fn set_east_asian_lang(&mut self, lang: Option<&str>) {
+        self.east_asian_script = lang.and_then(east_asian_script_of_lang).map(str::to_string);
     }
 
     /// Record the document's complex-script theme font language (`settings.xml` `<w:themeFontLang w:bidi="..."/>`)
@@ -250,6 +289,32 @@ impl Theme {
             return Some(face.clone());
         }
         Some("Times New Roman".to_string())
+    }
+}
+
+/// Map an East Asian BCP-47 language tag (`zh-CN`, `zh-Hans`, `zh-Hant`, `zh-TW`, `ja-JP`, `ko-KR`, …)
+/// to the DrawingML `<a:font script="..."/>` code that Word resolves `+mn-ea`/`+mj-ea` through.
+fn east_asian_script_of_lang(lang: &str) -> Option<&'static str> {
+    let trimmed = lang.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parts = trimmed.split(['-', '_']);
+    let primary = parts.next()?.to_ascii_lowercase();
+    let subtags: Vec<String> = parts.map(|p| p.to_ascii_lowercase()).collect();
+    match primary.as_str() {
+        "zh" => {
+            if subtags.iter().any(|s| s == "hans") {
+                Some("Hans")
+            } else if subtags.iter().any(|s| matches!(s.as_str(), "hant" | "tw" | "hk" | "mo")) {
+                Some("Hant")
+            } else {
+                Some("Hans")
+            }
+        }
+        "ja" => Some("Jpan"),
+        "ko" => Some("Hang"),
+        _ => None,
     }
 }
 
@@ -829,5 +894,52 @@ mod tests {
         theme_cs.set_bidi_lang(Some("ar-SA"));
         assert_eq!(theme_cs.complex_typeface(true).as_deref(), Some("Tahoma"));
         assert_eq!(theme_cs.complex_typeface(false).as_deref(), Some("Tahoma"));
+    }
+
+    #[test]
+    fn east_asian_theme_font_follows_document_language() {
+        assert_eq!(east_asian_script_of_lang("zh-CN"), Some("Hans"));
+        assert_eq!(east_asian_script_of_lang("zh-Hans"), Some("Hans"));
+        assert_eq!(east_asian_script_of_lang("zh-Hant"), Some("Hant"));
+        assert_eq!(east_asian_script_of_lang("zh-TW"), Some("Hant"));
+        assert_eq!(east_asian_script_of_lang("zh-HK"), Some("Hant"));
+        assert_eq!(east_asian_script_of_lang("ja-JP"), Some("Jpan"));
+        assert_eq!(east_asian_script_of_lang("ko-KR"), Some("Hang"));
+        assert_eq!(east_asian_script_of_lang("en-US"), None);
+
+        let xml = r#"<theme xmlns="http://schemas.openxmlformats.org/drawingml/2006/main"><themeElements><fontScheme name="Office">
+            <majorFont><latin typeface="Calibri Light"/><ea typeface=""/><cs typeface=""/><font script="Jpan" typeface="ＭＳ 明朝"/><font script="Hans" typeface="宋体"/><font script="Hant" typeface="新細明體"/><font script="Hang" typeface="맑은 고딕"/></majorFont>
+            <minorFont><latin typeface="Calibri"/><ea typeface=""/><cs typeface=""/><font script="Jpan" typeface="ＭＳ 明朝"/><font script="Hans" typeface="宋体"/><font script="Hant" typeface="新細明體"/><font script="Hang" typeface="맑은 고딕"/></minorFont>
+        </fontScheme></themeElements></theme>"#; // i18n-ok（フォント名）
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let mut theme = Theme::read(doc.root_element());
+        // Without an East Asian language the older Japanese fallback stays.
+        assert_eq!(theme.east_asian_typeface(false).as_deref(), Some("ＭＳ 明朝"));
+        // Simplified Chinese with empty <a:ea>: resolves <a:font script="Hans">.
+        theme.set_east_asian_lang(Some("zh-CN"));
+        assert_eq!(theme.east_asian_typeface(true).as_deref(), Some("宋体"));
+        assert_eq!(theme.east_asian_typeface(false).as_deref(), Some("宋体"));
+        assert_eq!(theme.fonts().minor.east_asian.as_deref(), Some("宋体"));
+        // Traditional Chinese picks Hant.
+        theme.set_east_asian_lang(Some("zh-TW"));
+        assert_eq!(theme.east_asian_typeface(false).as_deref(), Some("新細明體"));
+        // Japanese and Korean stay their own script.
+        theme.set_east_asian_lang(Some("ja-JP"));
+        assert_eq!(theme.east_asian_typeface(false).as_deref(), Some("ＭＳ 明朝"));
+        theme.set_east_asian_lang(Some("ko-KR"));
+        assert_eq!(theme.east_asian_typeface(false).as_deref(), Some("맑은 고딕"));
+        // A Chinese theme without a Hans entry falls back to SimSun, not Japanese.
+        let no_hans = xml.replace(r#"<font script="Hans" typeface="宋体"/>"#, "");
+        let doc_no_hans = roxmltree::Document::parse(&no_hans).unwrap();
+        let mut theme_no_hans = Theme::read(doc_no_hans.root_element());
+        theme_no_hans.set_east_asian_lang(Some("zh-CN"));
+        assert_eq!(theme_no_hans.east_asian_typeface(false).as_deref(), Some("SimSun"));
+        // An explicit non-empty <a:ea> is never replaced by the language's script font.
+        let explicit = xml.replace(r#"<minorFont><latin typeface="Calibri"/><ea typeface=""/>"#, r#"<minorFont><latin typeface="Calibri"/><ea typeface="微软雅黑"/>"#);
+        let doc_explicit = roxmltree::Document::parse(&explicit).unwrap();
+        let mut theme_explicit = Theme::read(doc_explicit.root_element());
+        theme_explicit.set_east_asian_lang(Some("zh-CN"));
+        assert_eq!(theme_explicit.east_asian_typeface(false).as_deref(), Some("微软雅黑"));
+        assert_eq!(theme_explicit.fonts().minor.east_asian.as_deref(), Some("微软雅黑"));
     }
 }

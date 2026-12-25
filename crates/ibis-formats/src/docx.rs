@@ -5103,6 +5103,21 @@ pub(crate) fn read_with_package(package: &Package) -> Result<(Presentation, Sour
     let styles_part = part_of("/styles");
     let styles_xml = styles_part.as_ref().and_then(|p| package.read_xml(p).ok().map(|t| (p.clone(), t)));
     let styles_doc = styles_xml.as_ref().map(|(p, t)| parse(p, t)).transpose()?;
+    // The document's East Asian language: `settings.xml` `w:themeFontLang/@w:eastAsia`, else the default run's
+    // `w:lang/@w:eastAsia` (`styles.xml` `docDefaults`). An empty `<a:ea typeface=""/>` resolves the theme's
+    // `<a:font script="Hans|Hant|Jpan|Hang">` entry through it, so a Chinese document is not drawn in the
+    // theme's Japanese font (GitHub issue #491).
+    let doc_defaults_east_asia = styles_doc.as_ref().and_then(|s| {
+        let root = s.root_element();
+        child(root, "docDefaults")
+            .and_then(|d| child(d, "rPrDefault"))
+            .and_then(|d| child(d, "rPr"))
+            .and_then(|r| child(r, "lang"))
+            .and_then(|l| wattr(l, "eastAsia"))
+            .map(str::to_string)
+    });
+    let document_east_asian_lang = theme_font_lang.as_ref().and_then(|l| l.east_asia.clone()).or(doc_defaults_east_asia);
+    theme.set_east_asian_lang(document_east_asian_lang.as_deref());
 
     let mut styles = FlowStyles::default();
     let mut pic_bullets = Vec::new();
@@ -5181,6 +5196,14 @@ pub(crate) fn read_with_package(package: &Package) -> Result<(Presentation, Sour
     };
     if styles.defaults_run.font.is_none() && styles.defaults_run.h_ansi_font.is_none() && !default_para_has_latin {
         styles.defaults_run.font = Some("Times New Roman".to_string());
+    }
+    // A Chinese document that names no East Asian typeface at all in its defaults falls back to
+    // SimSun (宋体), the default of Word/WPS on a Chinese system, without touching the Latin slot,
+    // sizes or any style/run that states `w:eastAsia` or `w:eastAsiaTheme` of its own.
+    if styles.defaults_run.east_asian_font.as_deref().is_none_or(str::is_empty)
+        && ibis_doc_model::east_asian_language(document_east_asian_lang.as_deref(), None) == ibis_doc_model::EastAsianLang::Chinese
+    {
+        styles.defaults_run.east_asian_font = Some("SimSun".to_string());
     }
 
     // The page setup of the body's section (the last one).

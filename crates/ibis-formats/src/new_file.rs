@@ -165,6 +165,24 @@ pub fn theme_365_for_locale(d: &crate::LocaleDefaults) -> String {
     )
 }
 
+/// The theme of a new DOCX: as [`theme_365_for_locale`], with the East Asian typeface of Word
+/// documents (`d.docx_east_asia`: SimSun for Chinese, …) for CJK locales; other locales keep
+/// the presentation's theme fonts.
+pub(crate) fn theme_365_for_docx_locale(d: &crate::LocaleDefaults) -> String {
+    if d.is_japanese {
+        return theme_365();
+    }
+    let (major_ea, minor_ea) = if d.is_cjk { (d.docx_east_asia, d.docx_east_asia) } else { (d.pptx_major_ea, d.pptx_minor_ea) };
+    let fonts = |latin: &str, ea: &str| {
+        let ea_attr = if d.is_cjk { ea } else { "" };
+        format!(
+            r#"<a:latin typeface="{latin}" panose="020F0302020204030204"/><a:ea typeface="{ea_attr}"/><a:cs typeface=""/><a:font script="{}" typeface="{ea}"/>"#,
+            d.pptx_ea_script
+        )
+    };
+    theme_of("Office Theme", &THEME_365_COLOURS, &fonts(d.pptx_major_latin, major_ea), &fonts(d.pptx_minor_latin, minor_ea))
+}
+
 /// The ten colours of Microsoft 365's "Office" theme in the order of the colour pickers' columns (lt1, dk1, lt2, dk2, accent 1 to 6).
 pub fn theme_365_ten() -> [ibis_doc_model::Rgb; 10] {
     let get = |name: &str| THEME_365_COLOURS.iter().find(|(n, _)| *n == name).and_then(|(_, c)| u32::from_str_radix(c, 16).ok()).unwrap_or(0);
